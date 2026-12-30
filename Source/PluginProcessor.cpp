@@ -33,6 +33,7 @@ APVTS::ParameterLayout FiligreeProcessor::layout()
 FiligreeProcessor::FiligreeProcessor()
     : AudioProcessor (BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo()).withOutput ("Output", juce::AudioChannelSet::stereo())), apvts (*this, nullptr, "FILIGREE", layout())
 {
+    folder = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Filigree").getChildFile ("Presets");
     for (auto* p : getParameters()) if (auto* q = dynamic_cast<juce::AudioProcessorParameterWithID*> (p)) raw[q->paramID] = apvts.getRawParameterValue (q->paramID);
     time = raw["time"]; sync = raw["sync"]; division = raw["division"]; feedback = raw["feedback"]; direction = raw["direction"]; center = raw["center"]; width = raw["width"]; resonance = raw["resonance"]; shape = raw["shape"];
     sweep = raw["sweep"]; rate = raw["rate"]; spread = raw["spread"]; mix = raw["mix"]; output = raw["output"]; low = raw["low"]; mid = raw["mid"]; high = raw["high"]; freeze = raw["freeze"]; bypass = dynamic_cast<juce::AudioParameterBool*> (apvts.getParameter ("bypass"));
@@ -49,13 +50,14 @@ void FiligreeProcessor::processBlock (juce::AudioBuffer<float>& b, juce::MidiBuf
     s.time = time->load() * .001; if (*sync > .5f) { s.time = beats[juce::jlimit (0, 11, (int) *division)] * 60 / bpm.load(); while (s.time > filigree::Engine::maxTime) s.time *= .5; }
     s.feedback = pc (feedback); s.center = *center; s.width = pc (width); s.resonance = pc (resonance); s.sweep = *sweep; s.sweepRate = *rate; s.spread = pc (spread); s.mix = pc (mix); s.output = db (output);
     s.level[0] = db (low); s.level[1] = db (mid); s.level[2] = db (high); s.shape = juce::jlimit (0, 2, (int) *shape); s.descending = *direction > .5f; s.freeze = *freeze > .5f; s.bypass = bypass->get();
-    engine.set (s); auto* l = b.getWritePointer (0); auto* r = outs > 1 ? b.getWritePointer (1) : nullptr;
+    if (switching.load() == 0) engine.set (s);   // half-way through a preset change, the old settings stay until all the new ones are there
+    auto* l = b.getWritePointer (0); auto* r = outs > 1 ? b.getWritePointer (1) : nullptr;
     engine.process (l, ins > 1 && r != nullptr ? r : nullptr, l, r, n); tail = engine.tail(); for (int c = 2; c < b.getNumChannels(); ++c) b.clear (c, 0, n);
 }
 
 // ---- presets: only what differs from the defaults
-struct Preset { const char* name; std::initializer_list<std::pair<const char*, float>> set; };
-static const Preset presets[] = {
+struct Factory { const char* name; std::initializer_list<std::pair<const char*, float>> set; };
+static const Factory factory[] = {
     { "Filigree", {} },
     { "Rising Lace", { { "time", 480 }, { "feedback", 62 }, { "resonance", 60 }, { "width", 65 }, { "spread", 80 } } },
     { "Falling Petals", { { "time", 760 }, { "direction", 1 }, { "feedback", 58 }, { "resonance", 55 }, { "sweep", .3f }, { "rate", .2f } } },
@@ -69,14 +71,34 @@ static const Preset presets[] = {
     { "Bass Heirloom", { { "sync", 1 }, { "division", 5 }, { "center", 420 }, { "low", -12 }, { "resonance", 42 }, { "feedback", 40 }, { "mix", 30 } } },
     { "Singing Wires", { { "time", 900 }, { "resonance", 90 }, { "feedback", 60 }, { "sweep", .15f }, { "rate", .1f }, { "output", -3 }, { "mix", 45 }, { "spread", 85 } } },
 };
-int FiligreeProcessor::numPresets() { return (int) std::size (presets); }
-juce::String FiligreeProcessor::presetName (int i) { return juce::isPositiveAndBelow (i, numPresets()) ? presets[i].name : ""; }
-void FiligreeProcessor::loadPreset (int i)
+juce::StringArray FiligreeProcessor::factoryPresets() { juce::StringArray a; for (auto& f : factory) a.add (f.name); return a; }
+juce::StringArray FiligreeProcessor::myPresets() const { juce::StringArray a; for (auto& f : folder.findChildFiles (juce::File::findFiles, false, "*.filigree")) a.add (f.getFileNameWithoutExtension()); a.sortNatural(); return a; }
+juce::String FiligreeProcessor::tidy (const juce::String& name) { auto n = juce::File::createLegalFileName (name).trim(); while (n.startsWithChar ('.')) n = n.substring (1).trim(); return n.substring (0, 40).trim(); }
+void FiligreeProcessor::apply (const std::map<juce::String, float>& v, const Preset& p)
 {
-    if (! juce::isPositiveAndBelow (i, numPresets())) return; preset = i;
-    for (auto* p : getParameters()) if (auto* q = dynamic_cast<juce::RangedAudioParameter*> (p)) { if (q->paramID == "bypass" || q->paramID == "freeze") continue; float v = q->getDefaultValue(); for (auto& [k, x] : presets[i].set) if (q->paramID == k) v = q->convertTo0to1 (x); if (std::abs (v - q->getValue()) > 1e-6f) q->setValueNotifyingHost (v); }
+    ++switching; std::vector<std::pair<juce::RangedAudioParameter*, float>> todo;
+    for (auto* a : getParameters()) if (auto* q = dynamic_cast<juce::RangedAudioParameter*> (a)) { if (q->paramID == "bypass" || q->paramID == "freeze") continue; const auto it = v.find (q->paramID); const float to = it == v.end() ? q->getDefaultValue() : q->convertTo0to1 (it->second); if (std::abs (to - q->getValue()) > 1e-6f) todo.push_back ({ q, to }); }
+    for (auto& [q, to] : todo) q->beginChangeGesture(); for (auto& [q, to] : todo) q->setValueNotifyingHost (to); for (auto& [q, to] : todo) q->endChangeGesture();    // one gesture, so the host records them together
+    { const juce::ScopedLock l (naming); preset = p; } --switching;
 }
-void FiligreeProcessor::getStateInformation (juce::MemoryBlock& m) { auto t = apvts.copyState(); t.setProperty ("uiScale", uiScale.load(), nullptr); t.setProperty ("preset", preset, nullptr); if (auto x = t.createXml()) copyXmlToBinary (*x, m); }
-void FiligreeProcessor::setStateInformation (const void* d, int n) { if (auto x = getXmlFromBinary (d, n)) if (x->hasTagName (apvts.state.getType())) { auto t = juce::ValueTree::fromXml (*x); uiScale = juce::jlimit (.6f, 2.f, (float) t.getProperty ("uiScale", 1.f)); preset = juce::jlimit (0, numPresets() - 1, (int) t.getProperty ("preset", 0)); apvts.replaceState (t); } }
+bool FiligreeProcessor::load (const Preset& p)
+{
+    std::map<juce::String, float> v; if (! p.mine) { for (auto& f : factory) if (p.name == f.name) { for (auto& [k, x] : f.set) v[k] = x; apply (v, p); return true; } return false; }
+    const auto x = juce::parseXML (fileFor (p.name)); if (x == nullptr || ! x->hasTagName ("FILIGREE_PRESET")) return false;
+    for (auto* e : x->getChildWithTagNameIterator ("SET")) { const auto n = e->getStringAttribute ("id"); const double d = e->getDoubleAttribute ("value"); if (auto* q = apvts.getParameter (n); q != nullptr && std::isfinite (d)) v[n] = (float) juce::jlimit ((double) q->getNormalisableRange().start, (double) q->getNormalisableRange().end, d); } apply (v, p); return true;
+}
+bool FiligreeProcessor::save (const juce::String& wanted)
+{
+    const auto name = tidy (wanted); if (name.isEmpty() || ! folder.createDirectory()) return false; juce::XmlElement x ("FILIGREE_PRESET"); x.setAttribute ("name", name); x.setAttribute ("version", FG_VERSION_STRING);
+    for (auto* a : getParameters()) if (auto* q = dynamic_cast<juce::RangedAudioParameter*> (a)) if (q->paramID != "bypass" && q->paramID != "freeze") { auto* e = x.createNewChildElement ("SET"); e->setAttribute ("id", q->paramID); e->setAttribute ("value", (double) q->convertFrom0to1 (q->getValue())); }
+    if (! x.writeTo (fileFor (name))) return false; const juce::ScopedLock l (naming); preset = { name, true }; return true;
+}
+bool FiligreeProcessor::remove (const juce::String& name) { return fileFor (name).moveToTrash(); }
+void FiligreeProcessor::getStateInformation (juce::MemoryBlock& m) { auto t = apvts.copyState(); const auto p = currentPreset(); t.setProperty ("uiScale", uiScale.load(), nullptr); t.setProperty ("preset", p.name, nullptr); t.setProperty ("mine", p.mine, nullptr); if (auto x = t.createXml()) copyXmlToBinary (*x, m); }
+void FiligreeProcessor::setStateInformation (const void* d, int n)
+{
+    const auto x = getXmlFromBinary (d, n); if (x == nullptr || ! x->hasTagName (apvts.state.getType())) return; auto t = juce::ValueTree::fromXml (*x); uiScale = juce::jlimit (.6f, 2.f, (float) t.getProperty ("uiScale", 1.f));
+    { const juce::ScopedLock l (naming); preset = { t.getProperty ("preset", "Filigree").toString(), (bool) t.getProperty ("mine", false) }; } ++switching; apvts.replaceState (t); --switching;
+}
 juce::AudioProcessorEditor* FiligreeProcessor::createEditor() { return new FiligreeEditor (*this); }
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new FiligreeProcessor(); }

@@ -22,6 +22,10 @@ VST3 and Standalone for Windows, Linux and macOS. Free and open source.
 | **Mix, Output** | Dry/wet balance and overall level |
 | **The jewel** | Switches the effect off. The echoes ring out |
 
+**Presets:** 12 are built in, and **Save** keeps your own. Loading one changes every setting at the same moment, and leaves
+Freeze and the on/off jewel alone. Your presets are small files in the `Filigree/Presets` folder of your user application
+data, so you can back them up or share them. The current settings are also stored in your DAW project.
+
 Drag a knob, hold Shift for fine steps, double-click to reset, or click the value to type one.
 
 ## How it works

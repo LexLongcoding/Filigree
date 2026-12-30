@@ -38,9 +38,9 @@ public:
 private:
     struct Panel : juce::Component { explicit Panel (FiligreeEditor& e) : ed (e) {} void paint (juce::Graphics&) override; FiligreeEditor& ed; };
     struct Window : juce::Component { explicit Window (FiligreeEditor& e) : ed (e) {} void paint (juce::Graphics&) override; FiligreeEditor& ed; };
-    void timerCallback() override; void drawBackdrop (juce::Graphics&); void pickPreset (int);
+    void timerCallback() override; void drawBackdrop (juce::Graphics&); void stepPreset (int); void fillMenu(); void chosen(); void askName(); void finishName (bool keep); std::vector<FiligreeProcessor::Preset> listed;
     juce::SharedResourcePointer<art::Shelf> shelf; FiligreeProcessor& proc; FiligreeLook look; Panel panel; Window window; juce::Image backdrop, neon[3]; struct Gilding { std::vector<art::Motif> scrolls, strand[3]; std::vector<juce::Rectangle<int>> glowing[3]; }; static std::shared_ptr<const Gilding> layout; std::shared_ptr<const Gilding> gilding; void growScrolls(); float lit[3] {}, shown[3] {}; juce::OwnedArray<MarbleKnob> knobs; MarbleKnob *timeKnob = nullptr, *rateKnob = nullptr;
-    GemButton sync { "SYNC", art::cyan }, direction { "ASCENDING", art::magenta }, freeze { "FREEZE", art::cyan }, power { "", art::lime }, back { "<", art::amber }, next { ">", art::amber }, shape[3] { { "BAND 4", art::violet }, { "BAND 2", art::violet }, { "LOW 4", art::violet } };
-    juce::ComboBox division, presets; std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> divisionLink; std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncLink, freezeLink; juce::String lastKey; juce::ComponentBoundsConstrainer limits;
+    GemButton sync { "SYNC", art::cyan }, direction { "ASCENDING", art::magenta }, freeze { "FREEZE", art::cyan }, power { "", art::lime }, back { "<", art::amber }, next { ">", art::amber }, keep { "SAVE", art::amber }, shape[3] { { "BAND 4", art::violet }, { "BAND 2", art::violet }, { "LOW 4", art::violet } };
+    juce::ComboBox division, presets; juce::TextEditor nameBox; std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> divisionLink; std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncLink, freezeLink; juce::String lastKey; juce::ComponentBoundsConstrainer limits; bool replacing = false, removing = false;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FiligreeEditor)
 };

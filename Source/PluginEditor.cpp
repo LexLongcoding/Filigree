@@ -67,25 +67,52 @@ FiligreeEditor::FiligreeEditor (FiligreeProcessor& p) : AudioProcessorEditor (p)
     knob ("low", "LOW", magenta, 402, 594, 64, true); knob ("mid", "MID", cyan, 500, 594, 64, true); knob ("high", "HIGH", lime, 598, 594, 64, true);
     timeKnob->instead = [this] { return proc.value ("sync") > .5f ? FiligreeProcessor::divisions()[(int) proc.value ("division")] : juce::String(); };
 
-    for (auto* b : { &sync, &direction, &freeze, &power, &back, &next, &shape[0], &shape[1], &shape[2] }) panel.addAndMakeVisible (b);
+    for (auto* b : { &sync, &direction, &freeze, &power, &back, &next, &keep, &shape[0], &shape[1], &shape[2] }) panel.addAndMakeVisible (b);
     sync.setClickingTogglesState (true); freeze.setClickingTogglesState (true); syncLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "sync", sync); freezeLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "freeze", freeze);
     const auto put = [&p] (const char* id, float v) { auto* q = p.apvts.getParameter (id); q->beginChangeGesture(); q->setValueNotifyingHost (q->convertTo0to1 (v)); q->endChangeGesture(); };
     direction.words = [this] { return proc.value ("direction") > .5f ? juce::String ("DESCENDING") : juce::String ("ASCENDING"); }; direction.onClick = [this, put] { put ("direction", proc.value ("direction") > .5f ? 0.f : 1.f); }; power.onClick = [this, put] { put ("bypass", proc.value ("bypass") > .5f ? 0.f : 1.f); }; for (int i = 0; i < 3; ++i) shape[i].onClick = [put, i] { put ("shape", (float) i); };
-    power.setTitle ("Power"); power.setTooltip ("Off: the echoes ring out, then the sound passes untouched"); back.onClick = [this] { pickPreset (proc.currentPreset() - 1); }; next.onClick = [this] { pickPreset (proc.currentPreset() + 1); };
-    division.addItemList (FiligreeProcessor::divisions(), 1); divisionLink = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "division", division); for (int i = 0; i < FiligreeProcessor::numPresets(); ++i) presets.addItem (FiligreeProcessor::presetName (i), i + 1); presets.setSelectedId (p.currentPreset() + 1, juce::dontSendNotification); presets.onChange = [this] { pickPreset (presets.getSelectedId() - 1); }; for (auto* c : { &division, &presets }) { c->setLookAndFeel (&look); panel.addAndMakeVisible (c); }
-    sync.setBounds (64, 338, 76, 32); division.setBounds (146, 338, 92, 32); direction.setBounds (740, 338, 126, 32); freeze.setBounds (872, 338, 84, 32); power.setBounds (932, 24, 46, 46); back.setBounds (346, 350, 32, 32); presets.setBounds (384, 350, 232, 32); next.setBounds (622, 350, 32, 32); for (int i = 0; i < 3; ++i) shape[i].setBounds (44 + i * 90, 602, 86, 34);
+    power.setTitle ("Power"); power.setTooltip ("Off: the echoes ring out, then the sound passes untouched"); back.onClick = [this] { stepPreset (-1); }; next.onClick = [this] { stepPreset (1); }; back.setTitle ("Previous preset"); next.setTitle ("Next preset");
+    keep.setTooltip ("Save the current settings as a preset"); keep.words = [this] { return juce::String (replacing ? "REPLACE" : nameBox.isVisible() ? "OK" : "SAVE"); }; keep.onClick = [this] { if (nameBox.isVisible()) finishName (true); else askName(); };
+    panel.addChildComponent (nameBox); nameBox.setFont (text (17)); nameBox.setInputRestrictions (40); nameBox.setTextToShowWhenEmpty ("Name", ivory.withAlpha (.4f)); nameBox.setJustification (juce::Justification::centred); nameBox.setTitle ("Preset name"); nameBox.onReturnKey = [this] { finishName (true); }; nameBox.onEscapeKey = [this] { finishName (false); }; nameBox.onTextChange = [this] { replacing = false; keep.repaint(); };
+    division.addItemList (FiligreeProcessor::divisions(), 1); divisionLink = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "division", division); presets.setTitle ("Preset"); fillMenu(); presets.onChange = [this] { chosen(); }; for (auto* c : { &division, &presets }) { c->setLookAndFeel (&look); panel.addAndMakeVisible (c); }
+    sync.setBounds (64, 338, 76, 32); division.setBounds (146, 338, 92, 32); direction.setBounds (740, 338, 126, 32); freeze.setBounds (872, 338, 84, 32); power.setBounds (932, 24, 46, 46); back.setBounds (346, 350, 32, 32); presets.setBounds (382, 350, 162, 32); nameBox.setBounds (382, 350, 162, 32); keep.setBounds (548, 350, 70, 32); next.setBounds (622, 350, 32, 32); for (int i = 0; i < 3; ++i) shape[i].setBounds (44 + i * 90, 602, 86, 34);
 
     growScrolls();
     limits.setFixedAspectRatio ((double) W / H); limits.setSizeLimits (W * 6 / 10, H * 6 / 10, W * 2, H * 2); setConstrainer (&limits); setResizable (true, true); setSize (juce::roundToInt ((float) W * p.uiScale), juce::roundToInt ((float) H * p.uiScale)); timerCallback(); startTimerHz (30);
 }
 FiligreeEditor::~FiligreeEditor() { stopTimer(); for (auto* c : { &division, &presets }) c->setLookAndFeel (nullptr); setLookAndFeel (nullptr); }
-void FiligreeEditor::pickPreset (int i) { const int n = FiligreeProcessor::numPresets(); i = (i + n) % n; proc.loadPreset (i); presets.setSelectedId (i + 1, juce::dontSendNotification); }
+
+// ---- presets
+enum { removeId = 9001, reallyId, folderId };
+void FiligreeEditor::fillMenu()
+{
+    listed.clear(); presets.clear (juce::dontSendNotification); presets.addSectionHeading ("Filigree"); for (auto& n : FiligreeProcessor::factoryPresets()) { listed.push_back ({ n, false }); presets.addItem (n, (int) listed.size()); }
+    const auto mine = proc.myPresets(); if (! mine.isEmpty()) { presets.addSectionHeading ("My presets"); for (auto& n : mine) { listed.push_back ({ n, true }); presets.addItem (n, (int) listed.size()); } }
+    const auto now = proc.currentPreset(); presets.addSeparator(); if (now.mine && mine.contains (now.name)) presets.addItem (removing ? "Really delete \"" + now.name + "\"?" : "Delete \"" + now.name + "\"", removing ? reallyId : removeId); presets.addItem ("Show my presets folder", folderId);
+    for (size_t i = 0; i < listed.size(); ++i) if (listed[i] == now) { presets.setSelectedId ((int) i + 1, juce::dontSendNotification); return; } presets.setText (now.name, juce::dontSendNotification);
+}
+void FiligreeEditor::chosen()
+{
+    const int id = presets.getSelectedId(); const auto now = proc.currentPreset(); const bool sure = removing; removing = false;
+    if (id == folderId) { proc.folder.createDirectory(); proc.folder.startAsProcess(); }
+    else if (id == removeId) { removing = true; fillMenu(); juce::Component::SafePointer<FiligreeEditor> me (this); juce::MessageManager::callAsync ([me] { if (me != nullptr) me->presets.showPopup(); }); return; }   // ask once more
+    else if (id == reallyId && sure) { if (proc.remove (now.name)) proc.load ({ FiligreeProcessor::factoryPresets()[0], false }); }
+    else if (juce::isPositiveAndBelow (id - 1, (int) listed.size())) proc.load (listed[(size_t) id - 1]);
+    fillMenu();
+}
+void FiligreeEditor::stepPreset (int by) { fillMenu(); const auto now = proc.currentPreset(); const int n = (int) listed.size(); int at = by > 0 ? -1 : 0; for (int i = 0; i < n; ++i) if (listed[(size_t) i] == now) at = i; proc.load (listed[(size_t) ((at + by + n) % n)]); fillMenu(); }
+void FiligreeEditor::askName() { const auto now = proc.currentPreset(); replacing = false; nameBox.setText (now.mine ? now.name : juce::String(), juce::dontSendNotification); nameBox.setVisible (true); presets.setVisible (false); nameBox.grabKeyboardFocus(); nameBox.selectAll(); keep.repaint(); }
+void FiligreeEditor::finishName (bool ok)
+{
+    if (ok) { const auto n = FiligreeProcessor::tidy (nameBox.getText()); if (n.isEmpty()) { nameBox.grabKeyboardFocus(); return; } if (! replacing && proc.myPresets().contains (n, true)) { replacing = true; keep.repaint(); return; } if (! proc.save (n)) { nameBox.setText ("Couldn't save", juce::dontSendNotification); return; } }
+    replacing = false; nameBox.setVisible (false); presets.setVisible (true); keep.repaint(); fillMenu();
+}
 void FiligreeEditor::paint (juce::Graphics& g) { g.fillAll (ink); }
 void FiligreeEditor::resized() { const float s = (float) getWidth() / (float) W; proc.uiScale = s; panel.setTransform (AT::scale (s)); backdrop = {}; }
 void FiligreeEditor::timerCallback()
 {
     const bool off = proc.value ("bypass") > .5f; const auto light = [] (GemButton& b, bool on) { if (b.getToggleState() != on) b.setToggleState (on, juce::dontSendNotification); }; light (power, ! off); light (direction, proc.value ("direction") > .5f); for (int i = 0; i < 3; ++i) light (shape[i], (int) proc.value ("shape") == i);
-    division.setEnabled (sync.getToggleState()); rateKnob->setEnabled (proc.value ("sweep") > .005f); timeKnob->setEnabled (! sync.getToggleState()); juce::String key; key << (int) sync.getToggleState() << (int) proc.value ("division") << proc.currentPreset(); if (key != lastKey) { lastKey = key; timeKnob->sayValue(); presets.setSelectedId (proc.currentPreset() + 1, juce::dontSendNotification); }
+    division.setEnabled (sync.getToggleState()); rateKnob->setEnabled (proc.value ("sweep") > .005f); timeKnob->setEnabled (! sync.getToggleState()); juce::String key; key << (int) sync.getToggleState() << (int) proc.value ("division") << proc.currentPreset().name << (int) proc.currentPreset().mine; if (key != lastKey) { lastKey = key; timeKnob->sayValue(); fillMenu(); }
     for (int b = 0; b < 3; ++b) { const float m = proc.engine.meter[b].load(), to = juce::jlimit (0.f, 1.f, (juce::Decibels::gainToDecibels (m, -80.f) + 46) / 34); lit[b] = to > lit[b] ? to : lit[b] * .86f + to * .14f; if (std::abs (lit[b] - shown[b]) > .02f) { shown[b] = lit[b]; for (auto& r : gilding->glowing[b]) panel.repaint (r); } }
     window.repaint();
 }
@@ -102,7 +129,7 @@ void FiligreeEditor::growScrolls()
     block ({ 0, 0, W, 20 }); block ({ 0, 0, 20, H }); block ({ W - 20.f, 0, 20, H }); block ({ 0, H - 20.f, W, 20 }); block ({ 382, 18, 236, 74 }); block (glass.toFloat().expanded (16)); round ({ 955, 47 }, 23); corner.keepOut (RF (0, 0, W, 548)); corner.keepOut (RF (0, 0, 690, H));
     for (auto* k : knobs) { const auto c = k->getBounds().getCentre().toFloat(); const float r = (float) (k->getWidth() - 40) * .5f; round (c, r + 12); const float w = juce::jmax (84.f, (float) k->getTitle().length() * 11.5f + 4); block (RF (w, 40).withCentre ({ c.x, c.y + r + 33 })); }
     for (auto* c : { (juce::Component*) &sync, (juce::Component*) &division, (juce::Component*) &direction, (juce::Component*) &freeze, (juce::Component*) &back, (juce::Component*) &presets, (juce::Component*) &next, (juce::Component*) &shape[0], (juce::Component*) &shape[1], (juce::Component*) &shape[2] }) block (c->getBounds().toFloat().expanded (3)); block ({ 132, 574, 90, 24 });
-    const auto lf = Motif::leaf, sc = Motif::scroll; using S = Motif::Seed; const auto furnish = [] (Garden& g) { for (float l : { 130.f, 108.f, 90.f }) { g.fill (lf, l, 500, .12f); g.fill (sc, l * .85f, 250, .06f); } for (float l : { 74.f, 60.f, 48.f, 39.f }) { g.fill (lf, l, 900, .15f); g.fill (sc, l, 500, .06f); } };
+    const auto lf = Motif::leaf, sc = Motif::scroll; using S = Motif::Seed; const auto furnish = [&] (Garden& g) { for (float l : { 130.f, 108.f, 90.f }) { g.fill (lf, l, 500, .12f); g.fill (sc, l * .85f, 250, .06f); } for (float l : { 74.f, 60.f, 48.f, 39.f }) { g.fill (lf, l, 900, .15f); g.fill (sc, l, 500, .06f); } };
     for (auto& s : { S { sc, { 374, 62 }, 2.95f, 290, -4.6f }, S { lf, { 372, 72 }, 2.6f, 120, -1.3f }, S { sc, { 24, 116 }, -.75f, 210, 4.8f }, S { lf, { 24, 120 }, -.4f, 120, 1.2f }, S { sc, { 272, 214 }, -1.8f, 180, -4.8f }, S { lf, { 272, 236 }, 1.9f, 130, 1.3f }, S { sc, { 24, 322 }, -1.2f, 150, 4.8f }, S { lf, { 24, 200 }, 1.2f, 100, -1.2f }, S { lf, { 26, 392 }, .2f, 80, .9f }, S { sc, { 498, 544 }, 3.05f, 150, 5 }, S { lf, { 498, 398 }, 1.75f, 60, -1 }, S { sc, { 24, 674 }, -.5f, 190, 5 }, S { lf, { 24, 550 }, .1f, 120, 1 }, S { lf, { 336, 674 }, -1.7f, 130, 1.2f }, S { sc, { 330, 660 }, -2.4f, 130, -5 }, S { lf, { 200, 672 }, 3.2f, 90, 1 }, S { lf, { 300, 394 }, 3.f, 90, -.9f }, S { lf, { 146, 394 }, 1.5f, 60, .8f }, S { lf, { 264, 394 }, 1.5f, 60, -.8f }, S { lf, { 382, 400 }, 1.5f, 60, .8f }, S { lf, { 264, 556 }, 1.f, 90, .9f }, S { lf, { 146, 556 }, 1.8f, 80, -.9f }, S { lf, { 262, 96 }, 2.4f, 110, 1.1f } }) left.plant (s);
     furnish (left); int n = 0; const auto shine = [&] (int b, Motif m) { glows[b].push_back (m.bounds.expanded (8).getSmallestIntegerContainer()); strands[b].push_back (std::move (m)); };
     for (auto& m : left.motifs)

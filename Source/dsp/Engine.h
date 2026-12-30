@@ -33,10 +33,11 @@ public:
     {
         for (auto& l : line) std::fill (l.begin(), l.end(), 0.f);
         for (int b = 0; b < 3; ++b) { split[b].reset(); loop[b].reset(); env[b] = 0; meter[b] = 0; }
-        pos = 0; tick = 0; first = true; quiet = 0; lfo = 0;
+        pos = 0; tick = 0; first = true; quiet = 0;   // the sweep carries on: hosts may do this when they stop or loop
     }
     // Safe to call at any time from the audio thread
     void set (const Settings& s) { want = s; }
+    const Settings& settings() const { return want; }
 
     void process (const float* inL, const float* inR, float* outL, float* outR, int n)
     {
