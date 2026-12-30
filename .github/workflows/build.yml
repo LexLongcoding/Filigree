@@ -1,0 +1,208 @@
+# Builds Filigree on GitHub's machines - no compiler needed on your PC.
+#   * Every push: Windows, Linux and macOS builds you can download from the run's "Artifacts".
+#   * To publish a release: change VERSION and docs/RELEASE-NOTES.md and push to main. If everything passes and that
+#     version has no release yet, it is tagged and published. ("Run workflow" does the same.)
+name: Build Filigree
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to publish releases on tags
+
+jobs:
+  windows:
+    name: Windows (VST3 + Standalone)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        # No -G: CMake picks the newest Visual Studio on the runner (2022, 2026, ...)
+        run: cmake -B build -A x64 -DFG_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        shell: pwsh
+        run: |
+          function Close-Test($label, $plugin, $mode) {
+            $exe = Resolve-Path "build/FiligreeHostTest_artefacts/Release/FiligreeHostTest.exe"
+            $p = Start-Process -FilePath $exe -ArgumentList "`"$plugin`" $mode" -PassThru -NoNewWindow -RedirectStandardOutput out.txt
+            $null = $p.Handle
+            $ended = $p.WaitForExit(90000)
+            Get-Content out.txt | Out-Host   # not part of the result
+            if (-not $ended) { $p.Kill(); Write-Host "HUNG  $label $mode"; return $false }
+            Write-Host "exit $($p.ExitCode)  $label $mode"; return ($p.ExitCode -eq 0 -and (Select-String -Quiet "^done" out.txt))
+          }
+          $new = (Resolve-Path "build/Filigree_artefacts/Release/VST3/Filigree.vst3").Path
+          $good = $true
+          foreach ($m in "", "keep") { if (-not (Close-Test "this build" $new $m)) { $good = $false } }
+          & "build/FiligreeTests_artefacts/Release/FiligreeTests.exe" | Out-Host
+          if ($LASTEXITCODE -ne 0) { $good = $false }
+          if (-not $good) { exit 1 }
+
+      - name: Scan with Microsoft Defender
+        shell: pwsh
+        run: |
+          # A flagged build fails here, so it is never published. Asks for Microsoft's cloud check too, but GitHub's machines
+          # don't reach it (ValidateMapsConnection fails), so a clean result here doesn't rule out a false alarm on a home PC;
+          # a scanner that doesn't work only gives a warning.
+          try {
+            Set-MpPreference -MAPSReporting Advanced -SubmitSamplesConsent SendSafeSamples -CloudBlockLevel Default -DisableRealtimeMonitoring $false -DisableIOAVProtection $false -ErrorAction Stop
+          } catch { Write-Host "::warning::Defender settings: $_" }
+          $mp = Get-ChildItem "C:/ProgramData/Microsoft/Windows Defender/Platform/*/MpCmdRun.exe" -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
+          if (-not $mp) { $mp = Get-Item "C:/Program Files/Windows Defender/MpCmdRun.exe" }
+          & $mp.FullName -SignatureUpdate | Select-Object -Last 2 | Out-Host
+          & $mp.FullName -ValidateMapsConnection | Out-Host
+          Get-MpPreference | Select-Object MAPSReporting, SubmitSamplesConsent, DisableRealtimeMonitoring, ExclusionPath | Format-List | Out-Host
+          function Scan($label, $path) {
+            $text = & $mp.FullName -Scan -ScanType 3 -File $path -DisableRemediation | Out-String; $code = $LASTEXITCODE
+            Write-Host $text; Write-Host "RESULT $label : exit $code"; return ($text -match "Threat\s+:")
+          }
+          $bad = $false
+          foreach ($k in "VST3", "Standalone") { if (Scan "new $k" (Resolve-Path "build/Filigree_artefacts/Release/$k").Path) { $bad = $true } }
+          Get-MpThreatDetection | Select-Object ThreatID, Resources | Format-List | Out-Host
+          if ($bad) { Write-Host "::error::Microsoft Defender flags this build"; exit 1 }
+          exit 0
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "Filigree-Windows"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item -Recurse "build/Filigree_artefacts/Release/VST3/Filigree.vst3" $out/
+          Copy-Item "build/Filigree_artefacts/Release/Standalone/Filigree.exe" $out/
+          Copy-Item packaging/INSTALL-Windows.txt $out/
+          Copy-Item LICENSE $out/LICENSE.txt
+          Copy-Item THIRD-PARTY-NOTICES.md $out/
+          Copy-Item -Recurse packaging/licenses $out/licenses
+          Copy-Item docs/Filigree-User-Manual.pdf $out/
+          Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Filigree-Windows
+          path: Filigree-Windows.zip
+
+  linux:
+    name: Linux (VST3 + Standalone)
+    # Building on the older Ubuntu LTS makes the binaries run on more distros.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev \
+            libxrender-dev libgl1-mesa-dev xvfb
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFG_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel 4   # unlimited runs the machine out of memory
+
+      - name: Test
+        run: |
+          build/FiligreeEngineTest
+          xvfb-run -a build/FiligreeTests_artefacts/Release/FiligreeTests
+
+      - name: Package
+        run: |
+          out=Filigree-Linux-x86_64
+          mkdir -p $out
+          cp -r "build/Filigree_artefacts/Release/VST3/Filigree.vst3" $out/
+          cp "build/Filigree_artefacts/Release/Standalone/Filigree" $out/
+          cp packaging/INSTALL-Linux.txt $out/
+          cp LICENSE $out/LICENSE.txt
+          cp THIRD-PARTY-NOTICES.md $out/
+          cp -r packaging/licenses $out/licenses
+          cp docs/Filigree-User-Manual.pdf $out/
+          tar czf $out.tar.gz $out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Filigree-Linux
+          path: Filigree-Linux-x86_64.tar.gz
+
+  macos:
+    name: macOS (VST3 + Standalone)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DFG_BUILD_TESTS=ON
+          cmake --build build --parallel 3
+
+      - name: Test
+        run: |
+          build/FiligreeEngineTest
+          build/FiligreeTests_artefacts/Release/FiligreeTests
+
+      - name: Package
+        run: |
+          out=Filigree-macOS
+          mkdir -p $out
+          cp -R "build/Filigree_artefacts/Release/VST3/Filigree.vst3" "build/Filigree_artefacts/Release/Standalone/Filigree.app" $out/
+          codesign --force --deep -s - "$out/Filigree.vst3" "$out/Filigree.app"
+          cp packaging/INSTALL-macOS.txt THIRD-PARTY-NOTICES.md $out/
+          cp LICENSE $out/LICENSE.txt
+          cp -R packaging/licenses $out/licenses
+          cp docs/Filigree-User-Manual.pdf $out/
+          ditto -c -k --keepParent $out $out.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Filigree-macOS
+          path: Filigree-macOS.zip
+
+  release:
+    name: Publish release
+    # Pushing main with a VERSION that has no release yet tags the commit and publishes it.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [ windows, linux ]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+          pattern: Filigree-[WL]*
+
+      - run: |
+          TAG="v$(head -n1 VERSION | tr -d '[:space:]')"
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG is already published."; exit 0; fi
+          mkdir out
+          for f in Filigree-Windows.zip=Windows-x64.zip Filigree-Linux-x86_64.tar.gz=Linux-x86_64.tar.gz; do mv "dist/${f%%=*}" "out/Filigree-$TAG-${f#*=}"; done
+          cp docs/Filigree-User-Manual.pdf "out/Filigree-$TAG-User-Manual.pdf"
+          gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "Filigree $TAG" --notes-file docs/RELEASE-NOTES.md --latest
+
+  release-macos:
+    name: Add macOS to the release
+    # Joins when the Mac build is ready. If GitHub had no Mac free: open the run and choose "Re-run failed jobs".
+    needs: [ release, macos ]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Filigree-macOS
+      - run: |
+          TAG="v$(head -n1 VERSION | tr -d '[:space:]')"; F="Filigree-$TAG-macOS.zip"
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$F"; then echo "Already attached."; exit 0; fi
+          mv Filigree-macOS.zip "$F"; gh release upload "$TAG" "$F"

@@ -1,0 +1,18 @@
+FILIGREE - Windows (64-bit)
+===========================
+VST3        Copy the whole "Filigree.vst3" folder to
+              C:\Program Files\Common Files\VST3\
+            and rescan plugins in your DAW. It is listed under Fx / Delay.
+STANDALONE  Double-click "Filigree.exe". If Windows says it protected your
+            PC, choose "More info", then "Run anyway" (the app isn't code-signed).
+
+TIME       length of the low-mid-high pattern (or a note value with SYNC on)
+FEEDBACK   how many times the pattern repeats
+CENTER, WIDTH, RESONANCE   where the three filters sit and how much they ring
+SWEEP, RATE   slow movement of the filters
+SPREAD     low band left, high band right
+LOW, MID, HIGH   level of each band
+The jewel at the top right switches the effect off; the echoes ring out.
+
+Free, open-source software under the GNU AGPL v3.0 or later. See LICENSE.txt and
+THIRD-PARTY-NOTICES.md. Source: https://github.com/LexLongcoding/Filigree

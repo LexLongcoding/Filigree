@@ -1,0 +1,17 @@
+FILIGREE - macOS (Apple silicon and Intel)
+==========================================
+VST3        Copy "Filigree.vst3" to  ~/Library/Audio/Plug-Ins/VST3/  and rescan.
+STANDALONE  Open "Filigree.app".
+The files aren't notarized by Apple. If macOS blocks them, run this in Terminal:
+  xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Filigree.vst3
+
+TIME       length of the low-mid-high pattern (or a note value with SYNC on)
+FEEDBACK   how many times the pattern repeats
+CENTER, WIDTH, RESONANCE   where the three filters sit and how much they ring
+SWEEP, RATE   slow movement of the filters
+SPREAD     low band left, high band right
+LOW, MID, HIGH   level of each band
+The jewel at the top right switches the effect off; the echoes ring out.
+
+Free, open-source software under the GNU AGPL v3.0 or later. See LICENSE.txt and
+THIRD-PARTY-NOTICES.md. Source: https://github.com/LexLongcoding/Filigree
