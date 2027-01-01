@@ -27,6 +27,7 @@ public:
     {
         fs = sampleRate; int n = 1; while (n < (int) ((maxTime + .05) * fs) + 8) n <<= 1; mask = n - 1; for (auto& l : line) l.assign ((size_t) n, 0.f);
         const int in = fs > 100000 ? 1 : fs > 60000 ? 2 : 4; for (int b = 0; b < 3; ++b) { split[b].prepare (fs, in); loop[b].prepare (fs, 1); }
+        leanL = leanR = 0; for (int i = 0; i < 2; ++i) even[i] = evenGoal[i] = 1;
         RipplesFilter::peak (0, 0); reset();
     }
     void reset()
@@ -65,6 +66,7 @@ public:
                 pos = (pos + 1) & mask;
             }
             else { for (auto& e : env) e *= 1 - release; }
+            if (outR != nullptr) balance (wl, wr);
             wl = soft (wl); wr = soft (wr);
             if (outR != nullptr) { outL[i] = (float) (l * now.dry + wl * now.wet * now.out); outR[i] = (float) (r * now.dry + wr * now.wet * now.out); }
             else outL[i] = (float) (l * now.dry + (wl + wr) * .5 * now.wet * now.out);
@@ -81,6 +83,16 @@ private:
     static constexpr int control = 8;
     struct Live { double dry = 1, wet = 0, out = 1, send = 1, ice = 0, order = 0, fb = 0, level[3] {}, panL[3] {}, panR[3] {}; } now, goal;
 
+    // Spread puts the low band left and the high band right, and the high band is the loud one. This follows how far the echoes lean
+    // over several repeats and evens out the two sides, by 9 dB at the most. Single echoes still move from side to side.
+    void balance (double& l, double& r)
+    {
+        const double a = l * l, b = r * r;
+        if (a + b > 1e-10) { leanL += (a - leanL) * follow; leanR += (b - leanR) * follow; }   // holds while it is quiet
+        if (tick == control) { const double q = std::clamp ((leanL + 1e-9) / (leanR + 1e-9), .125, 8.0); evenGoal[0] = std::sqrt ((q + 1) / (2 * q)); evenGoal[1] = std::sqrt ((q + 1) / 2); }
+        for (int i = 0; i < 2; ++i) even[i] += (evenGoal[i] - even[i]) * settle;
+        l *= even[0]; r *= even[1];
+    }
     void step (double& v, double to) const { v += (to - v) * smooth; if (std::abs (to - v) < 1e-7) v = to; }
     static double soft (double v) { const double a = std::abs (v); return a < .8 ? v : std::copysign (.8 + .35 * std::tanh ((a - .8) / .35), v); }
     double read (int b, double back) const   // cubic between samples, so repeats keep their top end
@@ -107,11 +119,13 @@ private:
             split[b].set (f, knob); loop[b].set (f, .12); inLevel[b] = gain * (lift[b] + (b == 2 ? 2 * width : 0)); hz[b].store ((float) f, std::memory_order_relaxed);
             wobble[b] = std::sin (2 * RipplesFilter::pi * phase * (1 + .42 * b) + b * 2.1);
         }
+        follow = 1 - std::exp (-1 / (std::max (1.5, 2.5 * s.time) * fs)); settle = 1 - std::exp (-1 / (.8 * fs));
         smooth = 1 - std::exp (-1 / (.012 * fs)); glide = 1 - std::exp (-1 / (.09 * fs)); attack = 1 - std::exp (-1 / (.004 * fs)); release = 1 - std::exp (-1 / (.16 * fs)); sleepAfter = (int) (delayGoal + .3 * fs);
         if (first) { now = goal; delay = delayGoal; first = false; }
     }
 
     double fs = 48000, delay = 0, delayGoal = 0, center = 9.5, width = .5, res = 0, sweep = 0, lfo = 0, phase = 0, smooth = 1, glide = 1, attack = 1, release = 1, loopLevel = 1;
+    double leanL = 0, leanR = 0, follow = 0, settle = 0, even[2] { 1, 1 }, evenGoal[2] { 1, 1 };
     double shape[numShapes] { 1, 0, 0 }, inLevel[3] {}, wobble[3] {}, env[3] {}; int pos = 0, mask = 0, tick = 0, quiet = 0, sleepAfter = 0; bool first = true, wasIce = false;
     std::vector<float> line[3]; RipplesFilter split[3], loop[3]; Settings want;
 };

@@ -17,7 +17,7 @@ VST3 and Standalone for Windows, Linux and macOS. Free and open source.
 | **Resonance** | From smooth to ringing. Near the top, the filters sing by themselves |
 | **Filter** | Band 4 (separate bands), Band 2 (softer) or Low 4 (dark and full) |
 | **Sweep, Rate** | Slow movement of the filters, slightly out of step |
-| **Spread** | From mono to low on the left, high on the right |
+| **Spread** | From mono to low on the left, high on the right. Both sides stay about equally loud |
 | **Low, Mid, High** | Level of each band |
 | **Mix, Output** | Dry/wet balance and overall level |
 | **The jewel** | Switches the effect off. The echoes ring out |
